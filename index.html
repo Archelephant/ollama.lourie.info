@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head><meta charset="UTF-8"><title>Статус Ollama</title></head>
+<body>
+  <h1>Ollama-сервер для личного пользования</h1>
+  <p>Поддерживает OpenAI-совместимые вызовы больших языковых моделей.<br>
+     За ключом доступа обращайтесь к владельцу.</p>
+
+  <h2>Перечень доступных моделей:</h2>
+  <ul id="model-list"></ul>
+
+  <h2>Модели в памяти:</h2>
+  <pre id="memory-status">Загрузка...</pre>
+
+  <script>
+    async function load() {
+      try {
+        // Model list
+        const mRes = await fetch('/api/models');
+        const mData = await mRes.json();
+        const ul = document.getElementById('model-list');
+        (mData.models || []).forEach(m => {
+          const li = document.createElement('li');
+          li.textContent = m.name;
+          ul.appendChild(li);
+        });
+
+        // Memory status
+        const memRes = await fetch('/api/memory');
+        const memData = await memRes.json();
+        const pre = document.getElementById('memory-status');
+        if (!memData.models || memData.models.length === 0) {
+          pre.textContent = 'No models currently running.';
+        } else {
+          let text = 'MODELS CURRENTLY IN MEMORY\n' + '='.repeat(70) + '\n';
+          memData.models.forEach(m => {
+            text += `Model: ${m.name}\n  ID: ${m.model}\n  Memory: ${formatBytes(m.size)}\n\n`;
+          });
+          pre.textContent = text;
+        }
+      } catch (e) {
+        document.getElementById('memory-status').textContent =
+          'Ошибка подключения к серверу.';
+      }
+    }
+    function formatBytes(b) {
+      if (!b) return '0 B';
+      const u = ['B','KB','MB','GB','TB'];
+      let i = 0;
+      while (b >= 1024 && i < u.length-1) { b /= 1024; i++; }
+      return b.toFixed(2) + ' ' + u[i];
+    }
+    load();
+  </script>
+  <p>(с) Sergey "Archelephant" 2026</p>
+</body>
+</html>
