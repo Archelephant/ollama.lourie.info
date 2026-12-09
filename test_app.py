@@ -95,6 +95,33 @@ class ConfigTests(unittest.TestCase):
         with env(REQUEST_TIMEOUT="7.5"):
             self.assertEqual(app_module._request_timeout(), 7.5)
 
+    def test_query_and_fragment_are_stripped_from_base(self):
+        for value in (
+            "https://example.test:8001#",
+            "https://example.test:8001/#fragment",
+            "https://example.test:8001?",
+            "https://example.test:8001/?debug=1",
+        ):
+            with env(OLLAMA_BASE=value):
+                self.assertEqual(
+                    app_module._ollama_base(), "https://example.test:8001"
+                )
+
+    def test_quoted_env_values_are_normalized(self):
+        """docker --env-file passes quotes/spaces verbatim."""
+        with env(
+            OLLAMA_API_KEY='"secret"',
+            OLLAMA_BASE='"http://example.test:8001" ',
+            REQUEST_TIMEOUT='"7"',
+        ):
+            self.assertEqual(
+                app_module._headers(), {"Authorization": "Bearer secret"}
+            )
+            self.assertEqual(
+                app_module._ollama_base(), "http://example.test:8001"
+            )
+            self.assertEqual(app_module._request_timeout(), 7.0)
+
     def test_invalid_timeout_falls_back(self):
         with env(REQUEST_TIMEOUT="soon"):
             self.assertEqual(

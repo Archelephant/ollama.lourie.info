@@ -120,19 +120,47 @@ sudo chown "$USER":"$USER" /opt/ollama-status/.env
 Файл должен содержать как минимум:
 
 ```dotenv
-OLLAMA_API_KEY="..."
-OLLAMA_BASE="https://ollama.lourie.info"
+OLLAMA_API_KEY=...
+OLLAMA_BASE=https://ollama.lourie.info
 ```
 
-Если Flask-контейнер и Ollama находятся на одном хосте и Ollama доступен
-напрямую на `127.0.0.1:8001`, лучше указать:
+> Важно: `docker --env-file` **не понимает** кавычки как в shell.  
+> Пишите `KEY=value`, а не `KEY="value"`.  
+> (`python-dotenv`/Flask с кавычками справляется, а в контейнере под gunicorn
+> их увидит `docker --env-file`.)
+>
+> Не добавляйте к `OLLAMA_BASE` `#` или `?`: `requests` воспримет это как
+> fragment/query и запросит `/` вместо `/api/tags`. В итоге вернётся
+> HTML-страница с кодом 200 и ошибка `Invalid response from Ollama`.
+> После изменения `.env` контейнер нужно **пересоздать**
+> (`docker rm -f` + `docker run` или `docker compose up -d --force-recreate`):
+> `docker restart` не перечитывает `--env-file`.
+
+Для вашего текущего nginx Ollama — это `127.0.0.1:8001`. Если контейнер
+запущен на том же сервере, лучше использовать внутренний адрес хоста:
 
 ```dotenv
-OLLAMA_BASE="http://127.0.0.1:8001"
+OLLAMA_API_KEY=...
+OLLAMA_BASE=http://host.docker.internal:8001
 ```
 
-Тогда backend не будет ходить через публичный nginx. Если Ollama на другом
-хосте — укажите его внутренний адрес, доступный с `SERVER`.
+И запускать контейнер с прокидкой host-gateway:
+
+```bash
+docker run -d \
+  --name ollama-status \
+  --restart unless-stopped \
+  --env-file /opt/ollama-status/.env \
+  --add-host=host.docker.internal:host-gateway \
+  -p 127.0.0.1:5000:5000 \
+  ghcr.io/OWNER/REPO:latest
+```
+
+Тогда backend не будет ходить наружу на публичный nginx, а дойдёт прямо до
+`127.0.0.1:8001` на хосте.
+
+Если хотите ходить через публичный домен — оставьте
+`OLLAMA_BASE=https://ollama.lourie.info`.
 
 ### 2.3. Скачать и запустить образ
 
@@ -168,8 +196,13 @@ docker logs --tail=50 ollama-status
 curl -s http://127.0.0.1:5000/api/models | head -c 300
 ```
 
-Ожидается JSON с полем `models`. Если вернулась ошибка — проверьте
-`OLLAMA_BASE`, `OLLAMA_API_KEY` и доступность Ollama с сервера.
+Ожидается JSON с полем `models`. Если вернулась ошибка — проверьте:
+
+- `OLLAMA_BASE` и доступность Ollama с сервера;
+- формат `.env`: для `docker --env-file` должно быть `KEY=value` **без кавычек**;
+- ключ в `.env` совпадает с ключом в `map $http_authorization ...` nginx;
+- если Flask ходит через публичный домен, а `location = /api/tags` в nginx
+  защищён ключом — это нормально (бэкенд его передаёт).
 
 ---
 
@@ -195,120 +228,59 @@ sudo cp /etc/nginx/sites-available/ollama.lourie.info.conf \
         /etc/nginx/sites-available/ollama.lourie.info.conf.bak.$(date +%F)
 ```
 
-### 3.3. Добавить новые location
+### 3.3. Заменить server-блок
 
-Откройте существующий `server { ... }` для `ollama.lourie.info` и добавьте
-блоки ниже. **Не удаляйте** существующие `location /v1/`, `/api/tags`,
-`/api/ps` и их настройки — они должны продолжать идти в Ollama.
+У вас проверка ключа (`$is_valid_key`) висит на `location /`, поэтому **все**
+пути требуют Bearer-ключ, включая будущую статус-страницу. Нужно сделать
+наоборот:
+
+1. оставить проверку ключа только для Ollama-маршрутов;
+2. существующий `location /` перевести на Flask-бэкенд.
+
+Готовый конфиг лежит в репозитории: `nginx/ollama.lourie.info.conf`.
+Скопируйте его в `/etc/nginx/sites-available/ollama.lourie.info`, подставив
+в директиве `map` свой настоящий ключ вместо `REPLACE_WITH_YOUR_KEY`.
+Структура 443-блока после変更:
 
 ```nginx
+map $http_authorization $is_valid_key {
+    default 0;
+    "Bearer REPLACE_WITH_YOUR_KEY" 1;
+}
+
 server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
+    listen 443 ssl;
+    listen [::]:443 ssl;
     server_name ollama.lourie.info;
 
-    # Ваши существующие SSL-директивы оставьте как есть.
-    ssl_certificate     /etc/letsencrypt/live/ollama.lourie.info/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/ollama.lourie.info/privkey.pem;
+    # SSL и certbot-строки — оставить как есть
+    ...
 
-    # ---------------------------------------------------------------
-    # СУЩЕСТВУЮЩИЕ маршруты Ollama — оставить без изменений.
-    # Пример; замените адрес/порт на ваш реальный upstream.
-    # ---------------------------------------------------------------
-    location /v1/ {
-        proxy_pass http://OLLAMA_HOST:8001;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 3600s;
-        proxy_buffering off;
-    }
+    # Ollama: ключ обязателен, прокси на 127.0.0.1:8001
+    location /v1/ { if ($is_valid_key = 0) { return 401 'Unauthorized'; } ... }
+    location = /api/tags { if ($is_valid_key = 0) { return 401 'Unauthorized'; } ... }
+    location = /api/ps   { if ($is_valid_key = 0) { return 401 'Unauthorized'; } ... }
 
-    location = /api/tags {
-        proxy_pass http://OLLAMA_HOST:8001;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location = /api/ps {
-        proxy_pass http://OLLAMA_HOST:8001;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    # ---------------------------------------------------------------
-    # НОВЫЕ публичные маршруты статус-страницы.
-    # Точные location (=) имеют приоритет над префиксными /api/.
-    # ---------------------------------------------------------------
-    location = /api/models {
-        # Если key/auth_request задан на уровне server — отключаем его
-        # только для публичных страниц. Если таких директив нет — строки
-        # ниже можно удалить.
-        auth_request off;
-        auth_basic off;
-
-        proxy_pass http://127.0.0.1:5000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 30s;
-    }
-
-    location = /api/memory {
-        auth_request off;
-        auth_basic off;
-
-        proxy_pass http://127.0.0.1:5000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 30s;
-    }
-
-    # Статус-страница. Если location / уже существует — замените его,
-    # второй location / в одном server-блоке недопустим.
-    location / {
-        auth_request off;
-        auth_basic off;
-
-        proxy_pass http://127.0.0.1:5000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 30s;
-    }
+    # Статус-страница: без ключа, прокси на 127.0.0.1:5000
+    location = /api/models { proxy_pass http://127.0.0.1:5000; ... }
+    location = /api/memory { proxy_pass http://127.0.0.1:5000; ... }
+    location /             { proxy_pass http://127.0.0.1:5000; ... }
 }
 ```
 
 Важные моменты:
 
-- Если nginx и контейнер на разных хостах, замените `127.0.0.1:5000`
-  на внутренний IP сервера с контейнером и закройте порт firewall'ом.
-- Если в вашем конфиге авторизация сделана через `auth_request` или
-  `auth_basic` на уровне `server`, строки `auth_request off;` /
-  `auth_basic off;` нужны, чтобы страница была публичной.
-  Если авторизации нет — их можно убрать. Если `nginx -t` ругается на
-  неизвестную директиву `auth_request`, модуль не собран — удалите только
-  эту строку.
-- `location = /api/models` и `location = /api/memory` не конфликтуют с
-  существующим `location /api/`: точное совпадение имеет приоритет.
-- `/api/tags` и `/api/ps` должны остаться на Ollama. Не проксируйте их
-  в Flask — frontend их не вызывает, а backend обращается к ним через
-  `OLLAMA_BASE`.
+- **Не добавляйте второй `location /`** — он уже есть, его нужно заменить.
+- `/v1/`, `/api/tags`, `/api/ps` теперь прописаны явно и сохраняют проверку
+  ключа и прокси на `127.0.0.1:8001`. Без этого новый `location /` перехватил
+  бы их на себя.
+- `/api/tags` и `/api/ps` нужны бэкенду: он ходит к ним через `OLLAMA_BASE`
+  с заголовком `Authorization`, поэтому проверка `$is_valid_key` должна
+  остаться.
+- `proxy_set_header Host localhost:8001` в Ollama-локациях сохранён из
+  вашего текущего конфига; для бэкенда используйте `Host $host`.
+- nginx и контейнер находятся на одном хосте, поэтому `127.0.0.1:5000`
+  корректен. Если разнесете их по разным хостам — замените на внутренний IP.
 
 ### 3.4. Альтернатива: отдавать index.html напрямую из nginx
 
@@ -401,6 +373,7 @@ docker compose up -d
 | `docker pull` → `denied` | Приватный пакет: `docker login ghcr.io` с PAT `read:packages`; либо сделайте пакет публичным |
 | Action падает на push | Settings → Actions → General → Workflow permissions → Read and write |
 | `/api/models` → `502` | Контейнер не слушает `127.0.0.1:5000`; проверьте `docker ps`, `docker logs ollama-status` |
+| `/api/models` → `{"error":"Invalid response from Ollama"}` | В `OLLAMA_BASE` попали `#`, `?`, кавычки или пробелы. Проверьте `docker exec ollama-status printenv OLLAMA_BASE` и `sed -n 's/^OLLAMA_BASE=//p' /opt/ollama-status/.env \| cat -A`; после правки пересоздайте контейнер |
 | `/api/models` → `504` | Ollama недоступен по `OLLAMA_BASE`; проверьте `curl` к Ollama с сервера |
 | `/` → `404` | В nginx нет `location /` на Flask, либо контейнер не содержит `index.html` |
 | `/api/tags` перестал работать | Новый `location /` перехватил `/api/*`; оставьте точные `location = /api/tags` и `/api/ps` на Ollama |

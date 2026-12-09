@@ -1,4 +1,5 @@
 import os
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from dotenv import load_dotenv
@@ -13,15 +14,35 @@ DEFAULT_OLLAMA_BASE = "http://ollama:8001"
 DEFAULT_TIMEOUT = 10
 
 
+def _env(name):
+    """Read an env var, normalizing docker --env-file quoting/whitespace."""
+    value = os.environ.get(name)
+    if value is None:
+        return None
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    return value
+
+
 def _ollama_base():
-    """Base URL of the Ollama server, configurable via OLLAMA_BASE."""
-    return os.environ.get("OLLAMA_BASE", DEFAULT_OLLAMA_BASE).rstrip("/")
+    """Base URL of the Ollama server, configurable via OLLAMA_BASE.
+
+    Query strings and fragments are dropped: a stray ``#`` or ``?`` in
+    ``.env`` would otherwise make requests drop the path and hit ``/``,
+    returning the HTML status page instead of JSON.
+    """
+    value = _env("OLLAMA_BASE") or DEFAULT_OLLAMA_BASE
+    parts = urlsplit(value)
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path.rstrip("/"), "", "")
+    )
 
 
 def _request_timeout():
     """Request timeout in seconds, configurable via REQUEST_TIMEOUT."""
-    raw = os.environ.get("REQUEST_TIMEOUT")
-    if raw is None:
+    raw = _env("REQUEST_TIMEOUT")
+    if raw is None or raw == "":
         return DEFAULT_TIMEOUT
     try:
         timeout = float(raw)
@@ -32,7 +53,7 @@ def _request_timeout():
 
 def _headers():
     """Build request headers, omitting Authorization when no key is configured."""
-    api_key = os.environ.get("OLLAMA_API_KEY")
+    api_key = _env("OLLAMA_API_KEY")
     if not api_key:
         return {}
     return {"Authorization": f"Bearer {api_key}"}
@@ -59,8 +80,20 @@ def _fetch(path):
         return None, ("Cannot reach Ollama server", 502)
     except ValueError:
         # Includes requests.exceptions.JSONDecodeError.
-        app.logger.warning("Ollama returned invalid JSON for %s", path)
-        return None, ("Invalid response from Ollama", 502)
+        content_type = response.headers.get("Content-Type", "unknown")
+        preview = response.text[:200].replace("\n", " ")
+        app.logger.warning(
+            "Ollama returned non-JSON for %s (HTTP %s, %s): %s",
+            url,
+            response.status_code,
+            content_type,
+            preview,
+        )
+        return None, (
+            f"Invalid response from Ollama (HTTP {response.status_code}, "
+            f"{content_type})",
+            502,
+        )
     except requests.RequestException as exc:
         app.logger.warning("Ollama request to %s failed: %s", path, exc)
         return None, ("Ollama request failed", 502)
