@@ -335,7 +335,99 @@ curl -s -H "Authorization: Bearer $OLLAMA_API_KEY" \
 
 После нового push в `main` GitHub Action соберёт новый `:latest`.
 
-На сервере:
+### 4.1. Автоматически: `deploy.sh`
+
+В репозитории есть `deploy.sh`. Он:
+
+- делает `docker pull` образа;
+- пересоздаёт контейнер **только если образ изменился**;
+- проверяет, что контейнер отвечает;
+- при неудаче откатывается на предыдущий образ;
+- удаляет старые dangling-образы (один предыдущий образ сохраняется для отката);
+- не запускается параллельно сам с собой (`flock`).
+
+Установка на сервере:
+
+```bash
+sudo install -m 0755 deploy.sh /usr/local/bin/ollama-status-deploy
+```
+
+Первый запуск вручную:
+
+```bash
+sudo /usr/local/bin/ollama-status-deploy
+```
+
+Проверить, что контейнер обновился:
+
+```bash
+docker ps --filter name=ollama-status
+curl -s http://127.0.0.1:5000/api/models | head -c 200
+```
+
+Настройки по умолчанию совпадают с этой инструкцией:
+
+| Переменная | Значение по умолчанию |
+| --- | --- |
+| `IMAGE` | `ghcr.io/archelephant/ollama.lourie.info:latest` |
+| `CONTAINER` | `ollama-status` |
+| `ENV_FILE` | `/opt/ollama-status/.env` |
+| `PORT_BINDING` | `127.0.0.1:5000:5000` |
+| `HEALTH_URL` | `http://127.0.0.1:5000/` |
+
+Если имена отличаются, создайте `/etc/ollama-status-deploy.env`:
+
+```dotenv
+IMAGE=ghcr.io/OWNER/REPO:latest
+CONTAINER=ollama-status
+ENV_FILE=/opt/ollama-status/.env
+PORT_BINDING=127.0.0.1:5000:5000
+HEALTH_URL=http://127.0.0.1:5000/
+# Если OLLAMA_BASE=http://host.docker.internal:8001:
+# DOCKER_RUN_ARGS=--add-host=host.docker.internal:host-gateway
+```
+
+Для **приватного** пакета GHCR добавьте туда же токен с правом
+`read:packages` (файл должен быть доступен только root):
+
+```dotenv
+GHCR_USER=your-github-username
+GHCR_TOKEN=ghp_...
+```
+
+```bash
+sudo chmod 600 /etc/ollama-status-deploy.env
+```
+
+### 4.2. Cron: проверка раз в сутки
+
+```bash
+sudo crontab -e
+```
+
+Добавьте строку (например, в 03:30):
+
+```cron
+30 3 * * * /usr/local/bin/ollama-status-deploy >> /var/log/ollama-status-deploy.log 2>&1
+```
+
+Лог можно ротировать через `/etc/logrotate.d/ollama-status-deploy`:
+
+```text
+/var/log/ollama-status-deploy.log {
+    weekly
+    rotate 8
+    compress
+    missingok
+    notifempty
+}
+```
+
+Если нужен деплой сразу после push, вместо cron можно повесить на GitHub
+webhook или вызывать скрипт из CI по SSH. Cron проще и не требует хранить
+SSH-ключ в GitHub.
+
+### 4.3. Вручную (без скрипта)
 
 ```bash
 docker pull ghcr.io/OWNER/REPO:latest
