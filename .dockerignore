@@ -17,5 +17,8 @@ htmlcov
 test_app.py
 readme.md
 DEPLOY.md
+deploy.sh
+nginx
 docker-compose.yml
 *.log
+tests.sh

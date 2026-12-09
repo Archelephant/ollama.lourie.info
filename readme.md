@@ -30,20 +30,20 @@ Nginx (ollama.lourie.info, TLS)
 
 ## Repository layout
 .
-├── backend/
-│ ├── app.py
-│ ├── requirements.txt
-│ └── Dockerfile
-├── frontend/
-│ ├── index.html
-│ ├── style.css (optional)
-│ └── Dockerfile
-├── docker-compose.yml (for local testing)
+├── app.py                 # Flask backend + status page
+├── index.html             # frontend
+├── requirements.txt
+├── Dockerfile
+├── docker-compose.yml     # local testing
+├── deploy.sh              # pull latest image + recreate + rollback
+├── DEPLOY.md              # GitHub Actions / server / nginx guide
+├── nginx/
+│ └── ollama.lourie.info.conf
 ├── .env.example
 ├── .gitignore
 └── .github/
-└── workflows/
-└── docker.yml
+    └── workflows/
+        └── docker.yml
 
 
 ---
@@ -77,9 +77,18 @@ $EDITOR .env
     OLLAMA_BASE="your-ollama-server-URL"
 ```
 
+For local runs `python-dotenv` strips the quotes. On the production server
+`docker --env-file` does **not**, so keep `/opt/ollama-status/.env` without
+quotes:
+
+```dotenv
+OLLAMA_API_KEY=your-real-key
+OLLAMA_BASE=https://ollama.lourie.info
+```
+
 Never commit .env. It's already listed in .gitignore. On the production
 server keep it at /opt/ollama-status/.env with mode 600 and owned by the
-deploy user.
+deploy user. See `DEPLOY.md` for deployment and automatic updates.
 
 ---
 
