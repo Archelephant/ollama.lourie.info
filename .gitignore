@@ -1,6 +1,6 @@
 # Environment and secrets
-.env
-.env.*
+# .env
+# .env.*
 !.env.example
 
 # Python
@@ -27,3 +27,4 @@ env/
 
 #Tests
 tests.sh
+slonik@213.171.26.59
